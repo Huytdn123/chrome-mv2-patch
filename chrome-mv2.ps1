@@ -148,9 +148,11 @@ $ExpectedDllSha256 = @{
     'x86'   = 'ECCD24CD8CBBA878F9D35E750B97C4D40D3DD3C4DE0417F38137BB5DA355FC55'
     'arm64' = '7BB9CDE10C79E8FF6DDEB6B00D897C40B894B6BD6F0CC5B2A042E5C08BF3761D'
 }
-# Off-store uBlock Origin (MV2) force-install.
-$UboId           = 'fkgkibajhfbepljeaefdnfnegdcjomkh'
-$UboUpdateUrl    = 'https://github.com/gorhill/uBlock/raw/refs/heads/master/dist/chromium/update.xml'
+# Off-store uBlock Origin (MV2) force-install and legacy IDs to clean.
+$UboId              = 'fkgkibajhfbepljeaefdnfnegdcjomkh'
+$LegacySketchyUboId = 'cbmpaamhmhdhnkofemgdlnbdadbpmjkn'
+$UboCleanupIds      = @($UboId, $LegacySketchyUboId)
+$UboUpdateUrl       = 'https://github.com/gorhill/uBlock/raw/refs/heads/master/dist/chromium/update.xml'
 # Per-user data dirs: legacy v1.16 store + v1.17+ DPAPI autoscan cache.
 $Mv2DataDir      = Join-Path $env:LOCALAPPDATA 'mv2-mem-patch'
 $AutoscanCacheDir = Join-Path $env:LOCALAPPDATA 'chrome-mv2-patch\autoscan'
@@ -2065,9 +2067,11 @@ function Get-BrowserProcesses {
     param([string]$TargetPath)
 
     $exe = Get-BrowserExePath -TargetPath $TargetPath
+    $exeProc = if ($exe) { [IO.Path]::GetFileNameWithoutExtension($exe) } else { '' }
+    $allowedProcs = if ($exeProc) { @($exeProc) } else { @('chrome', 'msedge', 'chromium') }
     $found = @{}
     if ($exe) {
-        foreach ($p in @(Get-Process -Name 'chrome' -ErrorAction SilentlyContinue)) {
+        foreach ($p in @(Get-Process -Name $exeProc -ErrorAction SilentlyContinue)) {
             try { if ($p.Path -and $p.Path -eq $exe) { $found[$p.Id] = $p } } catch { }
         }
     }
@@ -2076,7 +2080,7 @@ function Get-BrowserProcesses {
         try {
             $p = Get-Process -Id $h.Pid -ErrorAction Stop
             if ($h.StartTime -ne 0 -and [uint64]$p.StartTime.ToFileTime() -ne $h.StartTime) { continue }
-            if ($p.ProcessName -ne 'chrome') { continue }
+            if ($allowedProcs -notcontains $p.ProcessName) { continue }
             if ($exe -and $p.Path -and $p.Path -ne $exe) { continue }   # a different install
             $found[$p.Id] = $p
         } catch { }
@@ -2128,7 +2132,7 @@ function Close-FileHolders {
     # Re-query rather than reuse the list from before the wait: Chrome retires and
     # spawns processes as it shuts down, and a browser that relaunched itself in
     # the meantime (a staged update does that) is not in the old snapshot at all.
-    Write-Warn 'Chrome is not closing on its own - closing it the hard way.'
+    Write-Warn 'Browser is not closing on its own - closing it the hard way.'
     foreach ($p in @(Get-BrowserProcesses -TargetPath $TargetPath)) {
         try {
             if ($p.HasExited) { continue }
@@ -2603,7 +2607,7 @@ function Show-InstallRow {
               elseif ($Inst.HasSecur32Dll) { "$($C.Grn)Installed$($C.Reset)" }
               elseif ($Inst.HasVersionDll) { "$($C.Yel)Installed (v1.16 version.dll)$($C.Reset)" }
               elseif ($Inst.State -eq 'patched') { "$($C.Yel)Patched (old)$($C.Reset)" }
-              elseif ($Inst.State -eq 'not patched') { "$($C.Dim)Not installed$($C.Reset)" }
+              elseif ($Inst.State -eq 'not patched') { "$($C.Yel)Not installed$($C.Reset)" }
               else { '' }
     Write-Host ("  {0,-2} {1,-17}{2,-20}{3}" -f $Index, (Get-BrowserDisplayName $Inst.Channel), [string]$Inst.Version, $status)
 }
@@ -2864,12 +2868,35 @@ function Save-Signatures {
 # Never delete or overwrite organization, enterprise, or user policies.
 # ============================================================================
 
+function Get-BrowserFamily {
+    param($Target)
+    $ch = if ($Target -and $Target.PSObject.Properties['Channel']) { [string]$Target.Channel } else { '' }
+    if ($ch -like 'Edge*') { return 'Edge' }
+    if ($ch -eq 'Chromium') { return 'Chromium' }
+    if ($ch -like 'Chrome*') { return 'Chrome' }
+    $probe = ''
+    if ($Target -and $Target.PSObject.Properties['ExePath'] -and $Target.ExePath) { $probe = [string]$Target.ExePath }
+    elseif ($Target -and $Target.PSObject.Properties['Path'] -and $Target.Path) { $probe = [string]$Target.Path }
+    if ($probe) {
+        $leaf = [IO.Path]::GetFileName($probe).ToLowerInvariant()
+        if ($leaf -eq 'msedge.exe' -or $leaf -eq 'msedge.dll') { return 'Edge' }
+        if ($probe.ToLowerInvariant().Contains('\chromium\')) { return 'Chromium' }
+    }
+    return 'Chrome'
+}
+
 function Get-ChromePolicyStatus {
+    param([string]$Family = 'Chrome')
+    $subKey = switch ($Family) {
+        'Edge'     { 'Microsoft\Edge' }
+        'Chromium' { 'Chromium' }
+        default    { 'Google\Chrome' }
+    }
     $found = @()
     $conflicts = @()
     $roots = @(
-        @{ Hive = 'HKLM'; Path = 'HKLM\Software\Policies\Google\Chrome' },
-        @{ Hive = 'HKCU'; Path = 'HKCU\Software\Policies\Google\Chrome' }
+        @{ Hive = 'HKLM'; Path = "HKLM\Software\Policies\$subKey" },
+        @{ Hive = 'HKCU'; Path = "HKCU\Software\Policies\$subKey" }
     )
     foreach ($r in $roots) {
         foreach ($view in '64', '32') {
@@ -2929,19 +2956,471 @@ function Get-ChromePolicyStatus {
     }
 }
 
-function Audit-ChromePolicies {
+function Show-ChromePolicyAudit {
     param($Target)
-    $status = Get-ChromePolicyStatus
+    $family = Get-BrowserFamily $Target
+    $status = Get-ChromePolicyStatus -Family $family
     if (-not $status.HasPolicies) {
-        Write-Info 'No Chrome machine or user policies found.'
+        Write-Info "No $family machine or user policies found."
         return
     }
-    Write-Info ("Preserving {0} existing Chrome policy setting(s) (organization and user policies untouched)." -f $status.Count)
+    Write-Info ("Preserving {0} existing {1} policy setting(s) (organization and user policies untouched)." -f $status.Count, $family)
     if ($status.Conflicts.Count -gt 0) {
         foreach ($c in $status.Conflicts) {
             Write-Warn ("Potential policy conflict detected: '{0}' ({1}) = {2} under [{3}]." -f $c.Name, $c.Type, $c.Value, $c.KeyPath)
         }
         Write-Host "    Existing enterprise policies are preserved and not modified by this tool."
+    }
+}
+
+function Initialize-JsonCleaner {
+    if ('Mv2JsonCleaner' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+public static class Mv2JsonCleaner
+{
+    struct SpanEdit
+    {
+        public int Start;
+        public int Length;
+        public string Replacement;
+    }
+
+    static int SkipWs(string s, int i)
+    {
+        while (i < s.Length)
+        {
+            char c = s[i];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') i++;
+            else break;
+        }
+        return i;
+    }
+
+    static bool ParseString(string s, int i, out int end, out string decoded)
+    {
+        end = -1;
+        decoded = null;
+        if (i < 0 || i >= s.Length || s[i] != '"') return false;
+        i++;
+        var sb = new StringBuilder();
+        while (i < s.Length)
+        {
+            char c = s[i++];
+            if (c == '"') { end = i; decoded = sb.ToString(); return true; }
+            if (c == '\\')
+            {
+                if (i >= s.Length) return false;
+                char esc = s[i++];
+                switch (esc)
+                {
+                    case '"':  sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/':  sb.Append('/'); break;
+                    case 'b':  sb.Append('\b'); break;
+                    case 'f':  sb.Append('\f'); break;
+                    case 'n':  sb.Append('\n'); break;
+                    case 'r':  sb.Append('\r'); break;
+                    case 't':  sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 > s.Length) return false;
+                        int code = 0;
+                        for (int k = 0; k < 4; k++)
+                        {
+                            char h = s[i++];
+                            int v;
+                            if (h >= '0' && h <= '9') v = h - '0';
+                            else if (h >= 'a' && h <= 'f') v = h - 'a' + 10;
+                            else if (h >= 'A' && h <= 'F') v = h - 'A' + 10;
+                            else return false;
+                            code = (code << 4) | v;
+                        }
+                        sb.Append((char)code);
+                        break;
+                    default:
+                        return false;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+        return false;
+    }
+
+    static int SkipValue(string s, int i)
+    {
+        i = SkipWs(s, i);
+        if (i >= s.Length) return -1;
+        char c = s[i];
+        if (c == '"')
+        {
+            int end; string tmp;
+            return ParseString(s, i, out end, out tmp) ? end : -1;
+        }
+        if (c == '{')
+        {
+            i = SkipWs(s, i + 1);
+            if (i < s.Length && s[i] == '}') return i + 1;
+            while (i < s.Length)
+            {
+                int keyEnd; string key;
+                if (!ParseString(s, i, out keyEnd, out key)) return -1;
+                i = SkipWs(s, keyEnd);
+                if (i >= s.Length || s[i] != ':') return -1;
+                i = SkipValue(s, i + 1);
+                if (i < 0) return -1;
+                i = SkipWs(s, i);
+                if (i >= s.Length) return -1;
+                if (s[i] == '}') return i + 1;
+                if (s[i] != ',') return -1;
+                i = SkipWs(s, i + 1);
+            }
+            return -1;
+        }
+        if (c == '[')
+        {
+            i = SkipWs(s, i + 1);
+            if (i < s.Length && s[i] == ']') return i + 1;
+            while (i < s.Length)
+            {
+                i = SkipValue(s, i);
+                if (i < 0) return -1;
+                i = SkipWs(s, i);
+                if (i >= s.Length) return -1;
+                if (s[i] == ']') return i + 1;
+                if (s[i] != ',') return -1;
+                i = SkipWs(s, i + 1);
+            }
+            return -1;
+        }
+        if (c == 't' && i + 4 <= s.Length && string.CompareOrdinal(s, i, "true", 0, 4) == 0) return i + 4;
+        if (c == 'f' && i + 5 <= s.Length && string.CompareOrdinal(s, i, "false", 0, 5) == 0) return i + 5;
+        if (c == 'n' && i + 4 <= s.Length && string.CompareOrdinal(s, i, "null", 0, 4) == 0) return i + 4;
+        if (c == '-' || (c >= '0' && c <= '9'))
+        {
+            while (i < s.Length)
+            {
+                char ch = s[i];
+                if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E') i++;
+                else break;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    static int FindPathValueStart(string s, int objStart, string[] path)
+    {
+        int cur = objStart;
+        for (int depth = 0; depth < path.Length; depth++)
+        {
+            cur = SkipWs(s, cur);
+            if (cur < 0 || cur >= s.Length || s[cur] != '{') return -1;
+            int i = SkipWs(s, cur + 1);
+            if (i >= s.Length || s[i] == '}') return -1;
+            int nextStart = -1;
+            while (i < s.Length)
+            {
+                int keyEnd; string key;
+                if (!ParseString(s, i, out keyEnd, out key)) return -1;
+                i = SkipWs(s, keyEnd);
+                if (i >= s.Length || s[i] != ':') return -1;
+                int valStart = SkipWs(s, i + 1);
+                if (string.Equals(key, path[depth], StringComparison.Ordinal))
+                {
+                    nextStart = valStart;
+                    break;
+                }
+                int valEnd = SkipValue(s, valStart);
+                if (valEnd < 0) return -1;
+                i = SkipWs(s, valEnd);
+                if (i >= s.Length) return -1;
+                if (s[i] == '}') break;
+                if (s[i] != ',') return -1;
+                i = SkipWs(s, i + 1);
+            }
+            if (nextStart < 0) return -1;
+            cur = nextStart;
+        }
+        return cur;
+    }
+
+    static bool TryBuildContainerEdit(string s, int containerStart, bool isObject, HashSet<string> targets, out SpanEdit edit)
+    {
+        edit = new SpanEdit();
+        char openCh = isObject ? '{' : '[';
+        char closeCh = isObject ? '}' : ']';
+        if (containerStart < 0 || containerStart >= s.Length || s[containerStart] != openCh) return false;
+
+        int i = SkipWs(s, containerStart + 1);
+        if (i >= s.Length || s[i] == closeCh) return false;
+
+        var starts = new List<int>();
+        var ends = new List<int>();
+        var removeFlags = new List<bool>();
+        int closeIdx = -1;
+
+        while (i < s.Length)
+        {
+            int itemStart = i;
+            bool shouldRemove = false;
+            int itemEnd;
+
+            if (isObject)
+            {
+                int keyEnd; string key;
+                if (!ParseString(s, i, out keyEnd, out key)) return false;
+                shouldRemove = targets.Contains(key);
+                int colon = SkipWs(s, keyEnd);
+                if (colon >= s.Length || s[colon] != ':') return false;
+                itemEnd = SkipValue(s, colon + 1);
+            }
+            else
+            {
+                if (s[i] == '"')
+                {
+                    int strEnd; string val;
+                    if (!ParseString(s, i, out strEnd, out val)) return false;
+                    shouldRemove = targets.Contains(val);
+                    itemEnd = strEnd;
+                }
+                else
+                {
+                    itemEnd = SkipValue(s, i);
+                }
+            }
+
+            if (itemEnd < 0) return false;
+            starts.Add(itemStart);
+            ends.Add(itemEnd);
+            removeFlags.Add(shouldRemove);
+
+            i = SkipWs(s, itemEnd);
+            if (i >= s.Length) return false;
+            if (s[i] == closeCh) { closeIdx = i; break; }
+            if (s[i] != ',') return false;
+            i = SkipWs(s, i + 1);
+        }
+
+        if (closeIdx < 0) return false;
+        var kept = new List<int>();
+        bool anyRemoved = false;
+        for (int k = 0; k < starts.Count; k++)
+        {
+            if (removeFlags[k]) anyRemoved = true;
+            else kept.Add(k);
+        }
+        if (!anyRemoved) return false;
+
+        var sb = new StringBuilder();
+        int interiorStart = containerStart + 1;
+        if (kept.Count > 0)
+        {
+            sb.Append(s, interiorStart, starts[0] - interiorStart);
+            sb.Append(s, starts[kept[0]], ends[kept[0]] - starts[kept[0]]);
+            for (int j = 1; j < kept.Count; j++)
+            {
+                int prev = kept[j - 1];
+                int curr = kept[j];
+                sb.Append(s, ends[prev], starts[prev + 1] - ends[prev]);
+                sb.Append(s, starts[curr], ends[curr] - starts[curr]);
+            }
+            int lastOrig = ends[starts.Count - 1];
+            sb.Append(s, lastOrig, closeIdx - lastOrig);
+        }
+
+        edit.Start = interiorStart;
+        edit.Length = closeIdx - interiorStart;
+        edit.Replacement = sb.ToString();
+        return true;
+    }
+
+    public static string RemoveExtensionIds(string json, string[] targetIds, bool isSecurePrefs)
+    {
+        if (string.IsNullOrEmpty(json) || targetIds == null || targetIds.Length == 0) return json;
+        int root = SkipWs(json, 0);
+        if (root >= json.Length || json[root] != '{') return json;
+
+        var targets = new HashSet<string>(targetIds, StringComparer.Ordinal);
+        var edits = new List<SpanEdit>();
+        SpanEdit ed;
+
+        if (isSecurePrefs)
+        {
+            int s1 = FindPathValueStart(json, root, new[] { "extensions", "settings" });
+            if (s1 >= 0 && TryBuildContainerEdit(json, s1, true, targets, out ed)) edits.Add(ed);
+            int s2 = FindPathValueStart(json, root, new[] { "protection", "macs", "extensions", "settings" });
+            if (s2 >= 0 && TryBuildContainerEdit(json, s2, true, targets, out ed)) edits.Add(ed);
+        }
+        else
+        {
+            int a1 = FindPathValueStart(json, root, new[] { "extensions", "external_uninstalls" });
+            if (a1 >= 0 && TryBuildContainerEdit(json, a1, false, targets, out ed)) edits.Add(ed);
+            int a2 = FindPathValueStart(json, root, new[] { "extensions", "pinned_extensions" });
+            if (a2 >= 0 && TryBuildContainerEdit(json, a2, false, targets, out ed)) edits.Add(ed);
+            int s3 = FindPathValueStart(json, root, new[] { "extensions", "settings" });
+            if (s3 >= 0 && TryBuildContainerEdit(json, s3, true, targets, out ed)) edits.Add(ed);
+        }
+
+        if (edits.Count == 0) return json;
+        edits.Sort(delegate(SpanEdit a, SpanEdit b) { return b.Start.CompareTo(a.Start); });
+        for (int k = 1; k < edits.Count; k++)
+        {
+            if (edits[k].Start + edits[k].Length > edits[k - 1].Start) return json;
+        }
+
+        var result = new StringBuilder(json);
+        foreach (SpanEdit e in edits)
+        {
+            result.Remove(e.Start, e.Length);
+            result.Insert(e.Start, e.Replacement);
+        }
+        return result.ToString();
+    }
+}
+'@
+}
+
+function Get-ExtensionRegistryRoots {
+    param([string]$Family = 'Chrome')
+    switch ($Family) {
+        'Edge'     { return @() }
+        'Chromium' { return @('HKLM\Software\Chromium\Extensions', 'HKCU\Software\Chromium\Extensions') }
+        default    { return @('HKLM\Software\Google\Chrome\Extensions', 'HKCU\Software\Google\Chrome\Extensions') }
+    }
+}
+
+function Get-UboStatus {
+    param($Target)
+    $family = Get-BrowserFamily $Target
+    $roots = @(Get-ExtensionRegistryRoots $family)
+    $currentHits = @()
+    $legacyHits = @()
+    foreach ($root in $roots) {
+        foreach ($view in '64', '32') {
+            $curKey = "$root\$UboId"
+            if ((Invoke-Reg @('query', $curKey, "/reg:$view")) -eq 0) {
+                $currentHits += "$curKey ($view-bit)"
+            }
+            $legKey = "$root\$LegacySketchyUboId"
+            if ((Invoke-Reg @('query', $legKey, "/reg:$view")) -eq 0) {
+                $legacyHits += "$legKey ($view-bit)"
+            }
+        }
+    }
+    return [pscustomobject]@{
+        Family           = $family
+        Supported        = ($family -ne 'Edge')
+        HasCurrent       = ($currentHits.Count -gt 0)
+        HasLegacySketchy = ($legacyHits.Count -gt 0)
+        CurrentHits      = $currentHits
+        LegacyHits       = $legacyHits
+    }
+}
+
+function Get-BrowserUserDataDirs {
+    param($Target)
+    if (-not $Target -or -not $Target.PSObject.Properties['Channel']) { return @() }
+    $localApp = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+    if (-not $localApp) { return @() }
+
+    $subdirs = switch ([string]$Target.Channel) {
+        'Chrome Stable' { @('Google\Chrome\User Data', 'Google\Chrome Beta\User Data', 'Google\Chrome Dev\User Data', 'Google\Chrome SxS\User Data') }
+        'Chrome Beta'   { @('Google\Chrome\User Data', 'Google\Chrome Beta\User Data', 'Google\Chrome Dev\User Data', 'Google\Chrome SxS\User Data') }
+        'Chrome Dev'    { @('Google\Chrome\User Data', 'Google\Chrome Beta\User Data', 'Google\Chrome Dev\User Data', 'Google\Chrome SxS\User Data') }
+        'Chrome Canary' { @('Google\Chrome\User Data', 'Google\Chrome Beta\User Data', 'Google\Chrome Dev\User Data', 'Google\Chrome SxS\User Data') }
+        'Chromium'      { @('Chromium\User Data') }
+        default         { @() }
+    }
+    $found = @()
+    foreach ($sub in $subdirs) {
+        $full = Join-Path $localApp $sub
+        if (Test-Path -LiteralPath $full -PathType Container) { $found += $full }
+    }
+    return $found
+}
+
+function Get-UserDataProfileDirs {
+    param([string[]]$UserDataDirs)
+    $profiles = @()
+    foreach ($ud in @($UserDataDirs)) {
+        if (-not $ud -or -not (Test-Path -LiteralPath $ud -PathType Container)) { continue }
+        $isDirectProfile = (Test-Path -LiteralPath (Join-Path $ud 'Preferences') -PathType Leaf) -or
+                           (Test-Path -LiteralPath (Join-Path $ud 'Secure Preferences') -PathType Leaf)
+        if ($isDirectProfile) {
+            $profiles += $ud
+            continue
+        }
+        foreach ($child in @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue)) {
+            $hasProfileMarker = (Test-Path -LiteralPath (Join-Path $child.FullName 'Extensions') -PathType Container) -or
+                                (Test-Path -LiteralPath (Join-Path $child.FullName 'Preferences') -PathType Leaf) -or
+                                (Test-Path -LiteralPath (Join-Path $child.FullName 'Secure Preferences') -PathType Leaf)
+            if ($hasProfileMarker) { $profiles += $child.FullName }
+        }
+    }
+    return $profiles
+}
+
+function Clear-UboProfileDir {
+    param([string]$ProfileDir, [string[]]$Ids = $UboCleanupIds)
+    $removedDirs = 0
+    $cleanedPrefs = 0
+
+    foreach ($id in @($Ids)) {
+        foreach ($sub in @(
+            "Extensions\$id",
+            "Local Extension Settings\$id",
+            "Sync Extension Settings\$id",
+            "Managed Extension Settings\$id",
+            "Storage\ext\$id"
+        )) {
+            $p = Join-Path $ProfileDir $sub
+            if (Test-Path -LiteralPath $p) {
+                try   { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction Stop; $removedDirs++ }
+                catch { Write-Warn "Couldn't remove ${p}: $_" }
+            }
+        }
+        $idbRoot = Join-Path $ProfileDir 'IndexedDB'
+        if (Test-Path -LiteralPath $idbRoot -PathType Container) {
+            foreach ($item in @(Get-ChildItem -LiteralPath $idbRoot -Filter "chrome-extension_${id}_*" -ErrorAction SilentlyContinue)) {
+                try   { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop; $removedDirs++ }
+                catch { Write-Warn "Couldn't remove $($item.FullName): $_" }
+            }
+        }
+    }
+
+    $utf8NoBom = New-Object Text.UTF8Encoding($false)
+    foreach ($spec in @(
+        @{ Name = 'Secure Preferences'; Secure = $true },
+        @{ Name = 'Preferences';        Secure = $false }
+    )) {
+        $prefPath = Join-Path $ProfileDir $spec.Name
+        if (-not (Test-Path -LiteralPath $prefPath -PathType Leaf)) { continue }
+        try {
+            $raw = [IO.File]::ReadAllText($prefPath, $utf8NoBom)
+            $quickMatch = $false
+            foreach ($id in @($Ids)) { if ($raw.Contains($id)) { $quickMatch = $true; break } }
+            if (-not $quickMatch) { continue }
+
+            Initialize-JsonCleaner
+            $updated = [Mv2JsonCleaner]::RemoveExtensionIds($raw, [string[]]@($Ids), [bool]$spec.Secure)
+            if ($updated -cne $raw) {
+                Write-AtomicFile -TargetPath $prefPath -Buf ($utf8NoBom.GetBytes($updated))
+                $cleanedPrefs++
+            }
+        } catch {
+            Write-Warn "Couldn't clean $($spec.Name) in ${ProfileDir}: $_"
+        }
+    }
+
+    return [pscustomobject]@{
+        RemovedDirs  = $removedDirs
+        CleanedPrefs = $cleanedPrefs
     }
 }
 
@@ -2952,25 +3431,62 @@ function Audit-ChromePolicies {
 # copy is inert but kept so the key also shows at the expected regedit path.
 # Do NOT drop the /reg:32 write - off-store uBO would stop installing entirely.
 function Add-UboExtension {
-    $key = "HKLM\Software\Google\Chrome\Extensions\$UboId"
+    param([string]$Family = 'Chrome')
+    $regBase = if ($Family -eq 'Chromium') { 'HKLM\Software\Chromium\Extensions' } else { 'HKLM\Software\Google\Chrome\Extensions' }
+    $key = "$regBase\$UboId"
     $ok = $true
     foreach ($view in '64', '32') {
         if ((Invoke-Reg @('add', $key, '/v', 'update_url', '/t', 'REG_SZ', '/d', $UboUpdateUrl, '/f', "/reg:$view")) -ne 0) {
             $ok = $false; Write-Warn "reg add for uBlock Origin failed ($view-bit view)."
         }
     }
-    if ($ok) { Write-Ok 'uBlock Origin (MV2) will install on the next launch.' }
+    if ($ok) {
+        Write-Ok 'uBlock Origin (MV2) will install cleanly on the next launch.'
+        Write-Info 'If Chrome leaves uBlock Origin toggled OFF on a new/work profile, turn it ON once in chrome://extensions.'
+    }
 }
 
 function Remove-UboExtension {
-    $key = "HKLM\Software\Google\Chrome\Extensions\$UboId"
-    $removed = $false
-    foreach ($view in '64', '32') {
-        if ((Invoke-Reg @('query', $key, "/reg:$view")) -eq 0) {
-            if ((Invoke-Reg @('delete', $key, '/f', "/reg:$view")) -eq 0) { $removed = $true }
+    param(
+        $Target = $null,
+        [string[]]$UserDataDirs = $null,
+        [switch]$SkipRegistry,
+        [switch]$QuietOutput
+    )
+    $family = if ($Target) { Get-BrowserFamily $Target } else { 'Chrome' }
+    if ($family -eq 'Edge' -and -not $UserDataDirs) { return }
+
+    $regRemoved = 0
+    if (-not $SkipRegistry) {
+        foreach ($root in @(Get-ExtensionRegistryRoots $family)) {
+            foreach ($id in $UboCleanupIds) {
+                $key = "$root\$id"
+                foreach ($view in '64', '32') {
+                    if ((Invoke-Reg @('query', $key, "/reg:$view")) -eq 0) {
+                        if ((Invoke-Reg @('delete', $key, '/f', "/reg:$view")) -eq 0) { $regRemoved++ }
+                    }
+                }
+            }
         }
     }
-    if ($removed) { Write-Ok 'Removed the uBlock Origin registry entry.' }
+
+    $udRoots = if ($null -ne $UserDataDirs) { @($UserDataDirs) } elseif ($Target) { @(Get-BrowserUserDataDirs $Target) } else { @() }
+    $profileDirs = @(Get-UserDataProfileDirs -UserDataDirs $udRoots)
+    $dirsRemoved = 0
+    $prefsCleaned = 0
+    foreach ($pdir in $profileDirs) {
+        $res = Clear-UboProfileDir -ProfileDir $pdir -Ids $UboCleanupIds
+        $dirsRemoved += $res.RemovedDirs
+        $prefsCleaned += $res.CleanedPrefs
+    }
+
+    if (-not $QuietOutput) {
+        if ($regRemoved -gt 0 -or $dirsRemoved -gt 0 -or $prefsCleaned -gt 0) {
+            Write-Ok ("Cleaned uBlock Origin leftovers ({0} registry entry(s), {1} extension folder(s), {2} preference file(s) across {3} profile(s))." -f $regRemoved, $dirsRemoved, $prefsCleaned, $profileDirs.Count)
+        } else {
+            Write-Info 'No old uBlock Origin entries or profile data found.'
+        }
+    }
 }
 
 # y/n prompt honoring a default. Callers must not reach this under -Quiet.
@@ -3516,17 +4032,23 @@ function Invoke-Install {
         }
     }
 
-    # (4) Audit and preserve Chrome policies (do NOT delete organization policies).
-    Audit-ChromePolicies -Target $Target
+    # (4) Audit and preserve browser policies (do NOT delete organization policies).
+    $family = Get-BrowserFamily $Target
+    Show-ChromePolicyAudit -Target $Target
 
     # (5) Optional off-store uBlock Origin (MV2) for Chrome/Chromium.
-    $isEdge = ($Target.Channel -like 'Edge*')
-    if (-not $isEdge) {
+    if ($family -ne 'Edge') {
         $doUbo = if ($Ublock) { $true }
                  elseif ($NoUblock) { $false }
                  elseif ($Quiet) { $false }
-                 else { Read-YesNo 'Also install uBlock Origin (MV2)?' $false }
-        if ($doUbo) { Add-UboExtension } else { Write-Info 'Skipping uBlock Origin.' }
+                 else { Read-YesNo 'Also install uBlock Origin (MV2) (clean reinstall)?' $false }
+        if ($doUbo) {
+            Write-Info 'Cleaning any old uBlock Origin versions and leftover profile data first...'
+            Remove-UboExtension -Target $Target
+            Add-UboExtension -Family $family
+        } else {
+            Write-Info 'Skipping uBlock Origin.'
+        }
     }
 
     Write-Host ''
@@ -3534,8 +4056,8 @@ function Invoke-Install {
     return 0
 }
 
-# uninstall: remove version.dll + the uBO key + the per-user store, and restore
-# chrome.dll from an old-style backup if one is present.
+# uninstall: remove secur32.dll + all off-store uBlock keys & profile data + store,
+# and restore chrome.dll from an old-style backup if one is present.
 function Invoke-Uninstall {
     param($Target, [bool]$AssumeYes)
 
@@ -3546,12 +4068,17 @@ function Invoke-Uninstall {
     $hasVer = ($verPath -and (Test-Path -LiteralPath $verPath -PathType Leaf))
     $backupPath = Get-BackupPath $Target.Path
     $hasBak = (Test-Path -LiteralPath $backupPath -PathType Leaf)
+    $uboInfo = Get-UboStatus -Target $Target
+    $hasProfileDirs = ((Get-BrowserUserDataDirs -Target $Target).Count -gt 0)
 
-    if ($hasSec -or $hasVer) {
+    if ($hasSec -or $hasVer -or $uboInfo.HasCurrent -or $uboInfo.HasLegacySketchy -or $hasProfileDirs -or (Test-BrowserRunning -Target $Target)) {
         if (-not (Request-TargetUnlock -Target $Target -AssumeYes $AssumeYes)) {
             Write-Err 'Browser is still open - close it and try again.'
             return 1
         }
+    }
+
+    if ($hasSec -or $hasVer) {
         if ($hasSec) {
             Write-Info 'Removing secur32.dll...'
             try   { Remove-Item -LiteralPath $secPath -Force -ErrorAction Stop; Write-Ok 'secur32.dll removed.' }
@@ -3566,7 +4093,7 @@ function Invoke-Uninstall {
         Write-Info 'No proxy DLL (secur32.dll / version.dll) to remove.'
     }
 
-    Remove-UboExtension
+    Remove-UboExtension -Target $Target
 
     foreach ($dir in @($Mv2DataDir, $AutoscanCacheDir)) {
         if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) {
@@ -3680,6 +4207,7 @@ function Invoke-Check {
     Write-Host "$($C.Bold)==========================================================$($C.Reset)"
 
     $selName = Get-BrowserDisplayName $Target.Channel
+    $family  = Get-BrowserFamily $Target
     Write-Host ("  {0,-24} : {1}" -f "Target Browser", $selName)
     Write-Host ("  {0,-24} : {1}" -f "Target Path", $Target.Path)
 
@@ -3691,7 +4219,7 @@ function Invoke-Check {
         Write-Host ("  {0,-24} : {1}" -f "Browser Version", $verDisp)
         Write-Host ("  {0,-24} : Timestamp: {1} | Size: {2:N0} bytes" -f "PE Fingerprint", $fp.TimeDateString, $fp.FileLength)
         $authColor = switch ($fp.Authenticode) {
-            'Valid'        { $C.Grn }
+            'Valid'        { $C.Cyn }
             'NotSigned'    { $C.Dim }
             'HashMismatch' { $C.Red }
             'NotTrusted'   { $C.Yel }
@@ -3716,35 +4244,50 @@ function Invoke-Check {
         if (Test-Path -LiteralPath $sec -PathType Leaf) {
             $installed = $true
             $a = Get-PeArch $sec
-            Write-Host ("  {0,-24} : {1}Installed ({2}){3}" -f "Proxy secur32.dll", $C.Grn, $(if ($a) { $a } else { 'unknown arch' }), $C.Reset)
+            Write-Host ("  {0,-24} : {1}INSTALLED ({2}){3}" -f "Proxy secur32.dll", $C.Grn, $(if ($a) { $a } else { 'unknown arch' }), $C.Reset)
         } else {
-            Write-Host ("  {0,-24} : {1}Not installed{2}" -f "Proxy secur32.dll", $C.Dim, $C.Reset)
+            Write-Host ("  {0,-24} : {1}NOT INSTALLED{2}" -f "Proxy secur32.dll", $C.Yel, $C.Reset)
         }
         if (Test-Path -LiteralPath $ver -PathType Leaf) {
             Write-Host ("  {0,-24} : {1}Legacy version.dll present (run install to upgrade){2}" -f "Legacy Proxy", $C.Yel, $C.Reset)
         }
         $cacheFiles = @(if (Test-Path -LiteralPath $AutoscanCacheDir -PathType Container) { Get-ChildItem -LiteralPath $AutoscanCacheDir -Filter '*.bin' -ErrorAction SilentlyContinue })
-        if ($cacheFiles.Count -gt 0) {
-            Write-Host ("  {0,-24} : {1}{2} cached DPAPI plan(s){3}" -f "Autoscan Cache", $C.Grn, $cacheFiles.Count, $C.Reset)
+        if ($installed) {
+            if ($cacheFiles.Count -gt 0) {
+                Write-Host ("  {0,-24} : {1}{2} cached DPAPI plan(s) in store{3}" -f "Autoscan Cache", $C.Grn, $cacheFiles.Count, $C.Reset)
+            } else {
+                Write-Host ("  {0,-24} : {1}Empty (builds on first launch){2}" -f "Autoscan Cache", $C.Dim, $C.Reset)
+            }
         } else {
-            Write-Host ("  {0,-24} : {1}Empty (builds on first launch){2}" -f "Autoscan Cache", $C.Dim, $C.Reset)
+            if ($cacheFiles.Count -gt 0) {
+                Write-Host ("  {0,-24} : {1}Inactive ({2} plan(s) in shared store){3}" -f "Autoscan Cache", $C.Dim, $cacheFiles.Count, $C.Reset)
+            } else {
+                Write-Host ("  {0,-24} : {1}None{2}" -f "Autoscan Cache", $C.Dim, $C.Reset)
+            }
         }
     } else {
         Write-Host ("  {0,-24} : {1}Browser executable not found in parent directory{2}" -f "Proxy secur32.dll", $C.Red, $C.Reset)
     }
 
-    # uBlock Origin extension status
-    $uboKey = "HKLM\Software\Google\Chrome\Extensions\$UboId"
-    $uboFound = $false
-    foreach ($view in '64', '32') { if ((Invoke-Reg @('query', $uboKey, "/reg:$view")) -eq 0) { $uboFound = $true } }
-    if ($uboFound) {
+    # uBlock Origin extension status (browser-accurate)
+    $ubo = Get-UboStatus -Target $Target
+    if (-not $ubo.Supported) {
+        Write-Host ("  {0,-24} : {1}N/A (Chrome/Chromium only){2}" -f "uBlock Origin MV2", $C.Dim, $C.Reset)
+    } elseif ($ubo.HasLegacySketchy -and $ubo.HasCurrent) {
+        Write-Host ("  {0,-24} : {1}Registered + Legacy Sketchy MV3 fork leftover (run install/uninstall to clean){2}" -f "uBlock Origin MV2", $C.Yel, $C.Reset)
+    } elseif ($ubo.HasLegacySketchy) {
+        Write-Host ("  {0,-24} : {1}Legacy Sketchy MV3 fork key present (run install/uninstall to clean){2}" -f "uBlock Origin MV2", $C.Yel, $C.Reset)
+    } elseif ($ubo.HasCurrent -and $installed) {
         Write-Host ("  {0,-24} : {1}Registered for auto-install{2}" -f "uBlock Origin MV2", $C.Grn, $C.Reset)
+    } elseif ($ubo.HasCurrent) {
+        Write-Host ("  {0,-24} : {1}Registered in registry (waiting for secur32.dll){2}" -f "uBlock Origin MV2", $C.Yel, $C.Reset)
     } else {
         Write-Host ("  {0,-24} : {1}Not registered{2}" -f "uBlock Origin MV2", $C.Dim, $C.Reset)
     }
 
-    # Chrome machine & user policies (read-only audit, preserve untouched)
-    $polStatus = Get-ChromePolicyStatus
+    # Browser machine & user policies (read-only audit, preserve untouched)
+    $polStatus = Get-ChromePolicyStatus -Family $family
+    $polLabel = "$family Policies"
     if ($polStatus.HasPolicies) {
         $polColor = if ($polStatus.Conflicts.Count -gt 0) { $C.Yel } else { $C.Dim }
         $polMsg = if ($polStatus.Conflicts.Count -gt 0) {
@@ -3752,9 +4295,9 @@ function Invoke-Check {
         } else {
             "{0} policies detected (Preserved untouched)" -f $polStatus.Count
         }
-        Write-Host ("  {0,-24} : {1}{2}{3}" -f "Chrome Policies", $polColor, $polMsg, $C.Reset)
+        Write-Host ("  {0,-24} : {1}{2}{3}" -f $polLabel, $polColor, $polMsg, $C.Reset)
     } else {
-        Write-Host ("  {0,-24} : {1}None configured{2}" -f "Chrome Policies", $C.Grn, $C.Reset)
+        Write-Host ("  {0,-24} : {1}None configured{2}" -f $polLabel, $C.Dim, $C.Reset)
     }
 
     if (Test-Path -LiteralPath (Get-BackupPath $Target.Path) -PathType Leaf) {
@@ -3768,11 +4311,12 @@ function Invoke-Check {
     if ($installed -and $peOk) {
         Write-Host "$($C.Bold)Verdict: $($C.Grn)INSTALLED & ACTIVE (Autoscan Engine)$($C.Reset)"
     } elseif ($installed) {
-        Write-Host "$($C.Bold)Verdict: $($C.Yel)INSTALLED (PE Status: $($fp.Authenticode))$($C.Reset)"
+        Write-Host "$($C.Bold)Verdict: $($C.Yel)INSTALLED (PE Warning: $($fp.Authenticode))$($C.Reset)"
     } elseif ($peOk) {
-        Write-Host "$($C.Bold)Verdict: $($C.Grn)SUPPORTED & READY TO INSTALL (Autoscan Engine)$($C.Reset)"
+        Write-Host "$($C.Bold)Verdict: $($C.Yel)NOT INSTALLED (Supported - ready to install)$($C.Reset)"
     } else {
-        Write-Host "$($C.Bold)Verdict: $($C.Red)UNSUPPORTED / UNVERIFIED ($($compat.Reason))$($C.Reset)"
+        $reason = if ($fp -and $fp.ValidationError) { $fp.ValidationError } elseif ($fp) { "PE Status: $($fp.Authenticode)" } else { 'Invalid target file' }
+        Write-Host "$($C.Bold)Verdict: $($C.Red)UNSUPPORTED / UNVERIFIED ($reason)$($C.Reset)"
     }
     Write-Host "$($C.Bold)==========================================================$($C.Reset)"
     Write-Host ''

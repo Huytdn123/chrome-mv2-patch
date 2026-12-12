@@ -345,6 +345,117 @@ try {
     Assert-True (-not (Test-ShouldPause -ExitCode 1 -IsElevatedChild $false -QuietMode $false -ChildAlreadyPaused $true -InputRedirected $false)) 'parent should not pause again after the child paused'
     Assert-True (-not (Test-ShouldPause -ExitCode 0 -IsElevatedChild $true -QuietMode $false -ChildAlreadyPaused $false -InputRedirected $true)) 'redirected input must never hang an unattended run'
 
+    # --- Mv2JsonCleaner + multi-profile uBlock wipe -------------------------
+    Initialize-JsonCleaner
+    $utf8NoBom = New-Object Text.UTF8Encoding($false)
+    $spSample = '{"extensions":{"settings":{"cbmpaamhmhdhnkofemgdlnbdadbpmjkn":{"manifest":{"name":"Sketchy"},"Explicit":"\u003call_urls\u003e"},"cjpalhdlnbpafiamejdnhcphjbkeiagm":{"manifest":{"name":"CWS"},"arr":[]},"fkgkibajhfbepljeaefdnfnegdcjomkh":{"manifest":{"name":"Offstore"}}}},"protection":{"macs":{"extensions":{"settings":{"fkgkibajhfbepljeaefdnfnegdcjomkh":"MAC1","cjpalhdlnbpafiamejdnhcphjbkeiagm":"MAC2","cbmpaamhmhdhnkofemgdlnbdadbpmjkn":"MAC3"}}},"super_mac":"KEEP"}}'
+    $spClean = [Mv2JsonCleaner]::RemoveExtensionIds($spSample, [string[]]@('fkgkibajhfbepljeaefdnfnegdcjomkh', 'cbmpaamhmhdhnkofemgdlnbdadbpmjkn'), $true)
+    Assert-True (-not $spClean.Contains('fkgkibajhfbepljeaefdnfnegdcjomkh')) 'Secure Preferences cleanup must remove current off-store ID'
+    Assert-True (-not $spClean.Contains('cbmpaamhmhdhnkofemgdlnbdadbpmjkn')) 'Secure Preferences cleanup must remove legacy Sketchy ID'
+    Assert-True ($spClean.Contains('"cjpalhdlnbpafiamejdnhcphjbkeiagm":{"manifest":{"name":"CWS"},"arr":[]}')) 'Secure Preferences cleanup must preserve unrelated extensions bit-identically'
+    Assert-True ($spClean.Contains('"cjpalhdlnbpafiamejdnhcphjbkeiagm":"MAC2"') -and $spClean.Contains('"super_mac":"KEEP"')) 'Secure Preferences cleanup must preserve unrelated MACs'
+    $spRound = $spClean | ConvertFrom-Json
+    Assert-True ($spRound.extensions.settings.cjpalhdlnbpafiamejdnhcphjbkeiagm.manifest.name -eq 'CWS') 'Cleaned Secure Preferences must stay valid JSON'
+
+    $prefSample = '{"extensions":{"external_uninstalls":["aaaa","cbmpaamhmhdhnkofemgdlnbdadbpmjkn","fkgkibajhfbepljeaefdnfnegdcjomkh","bbbb"],"pinned_extensions":["fkgkibajhfbepljeaefdnfnegdcjomkh"]}}'
+    $prefClean = [Mv2JsonCleaner]::RemoveExtensionIds($prefSample, [string[]]@('fkgkibajhfbepljeaefdnfnegdcjomkh', 'cbmpaamhmhdhnkofemgdlnbdadbpmjkn'), $false)
+    $prefRound = $prefClean | ConvertFrom-Json
+    Assert-True ($prefRound.extensions.external_uninstalls.Count -eq 2 -and $prefRound.extensions.external_uninstalls[0] -eq 'aaaa' -and $prefRound.extensions.external_uninstalls[1] -eq 'bbbb') 'Preferences cleanup must remove target IDs from external_uninstalls only'
+    Assert-True ($prefRound.extensions.pinned_extensions.Count -eq 0) 'Preferences cleanup must remove target IDs from pinned_extensions'
+    Assert-True (([Mv2JsonCleaner]::RemoveExtensionIds('{"bad": [', [string[]]@('fkgkibajhfbepljeaefdnfnegdcjomkh'), $true)) -eq '{"bad": [') 'Malformed JSON must fail closed unchanged'
+
+    $fakeUd = Join-Path $temp 'FakeUserData'
+    foreach ($pName in @('Default', 'Profile 18')) {
+        $pDir = Join-Path $fakeUd $pName
+        foreach ($id in @('fkgkibajhfbepljeaefdnfnegdcjomkh', 'cbmpaamhmhdhnkofemgdlnbdadbpmjkn', 'cjpalhdlnbpafiamejdnhcphjbkeiagm')) {
+            [void](New-Item -ItemType Directory -Path (Join-Path $pDir "Extensions\$id\1.0_0") -Force)
+            [void](New-Item -ItemType Directory -Path (Join-Path $pDir "Local Extension Settings\$id") -Force)
+            [void](New-Item -ItemType Directory -Path (Join-Path $pDir "IndexedDB\chrome-extension_${id}_0.indexeddb.leveldb") -Force)
+        }
+        [IO.File]::WriteAllText((Join-Path $pDir 'Secure Preferences'), $spSample, $utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $pDir 'Preferences'), $prefSample, $utf8NoBom)
+    }
+    Remove-UboExtension -UserDataDirs @($fakeUd) -SkipRegistry -QuietOutput
+    foreach ($pName in @('Default', 'Profile 18')) {
+        $pDir = Join-Path $fakeUd $pName
+        Assert-True (-not (Test-Path (Join-Path $pDir 'Extensions\fkgkibajhfbepljeaefdnfnegdcjomkh'))) ($pName + ' must remove current off-store extension folder')
+        Assert-True (-not (Test-Path (Join-Path $pDir 'Extensions\cbmpaamhmhdhnkofemgdlnbdadbpmjkn'))) ($pName + ' must remove legacy Sketchy extension folder')
+        Assert-True (-not (Test-Path (Join-Path $pDir 'Local Extension Settings\fkgkibajhfbepljeaefdnfnegdcjomkh'))) ($pName + ' must remove Local Extension Settings')
+        Assert-True (-not (Test-Path (Join-Path $pDir 'IndexedDB\chrome-extension_cbmpaamhmhdhnkofemgdlnbdadbpmjkn_0.indexeddb.leveldb'))) ($pName + ' must remove IndexedDB leftovers')
+        Assert-True (Test-Path (Join-Path $pDir 'Extensions\cjpalhdlnbpafiamejdnhcphjbkeiagm\1.0_0')) ($pName + ' must preserve Chrome Web Store extension folder')
+        $spLeft = [IO.File]::ReadAllText((Join-Path $pDir 'Secure Preferences'), $utf8NoBom)
+        Assert-True (-not $spLeft.Contains('fkgkibajhfbepljeaefdnfnegdcjomkh') -and $spLeft.Contains('cjpalhdlnbpafiamejdnhcphjbkeiagm')) ($pName + ' must clean Secure Preferences accurately')
+    }
+
+    # --- Browser family + 3-color Check / Status UI assertions ---------------
+    Assert-True ((Get-BrowserFamily ([pscustomobject]@{ Channel = 'Edge Stable'; Path = 'C:\x\msedge.dll' })) -eq 'Edge') 'Edge channel must map to Edge family'
+    Assert-True ((Get-BrowserFamily ([pscustomobject]@{ Channel = 'Unknown'; Path = 'C:\custom\msedge.dll' })) -eq 'Edge') 'msedge.dll path must map to Edge family'
+    Assert-True ((Get-BrowserFamily ([pscustomobject]@{ Channel = 'Chromium'; Path = 'C:\x\chrome.dll' })) -eq 'Chromium') 'Chromium channel must map to Chromium family'
+    Assert-True ((Get-BrowserFamily ([pscustomobject]@{ Channel = 'Chrome Stable'; Path = 'C:\x\chrome.dll' })) -eq 'Chrome') 'Chrome channel must map to Chrome family'
+
+    $chkDir = Join-Path $temp 'CheckUiApp'
+    $chkVerDir = Join-Path $chkDir '159.0.1.2'
+    [void](New-Item -ItemType Directory -Path $chkVerDir -Force)
+    $chkEdgeDll = Join-Path $chkVerDir 'msedge.dll'
+    $chkEdgeExe = Join-Path $chkDir 'msedge.exe'
+    Copy-Item -LiteralPath $pePath -Destination $chkEdgeDll -Force
+    [IO.File]::WriteAllBytes($chkEdgeExe, [byte[]]@(0x4D, 0x5A))
+    $chkBadDll = Join-Path $chkVerDir 'bad.dll'
+    [IO.File]::WriteAllBytes($chkBadDll, [byte[]]@(1, 2, 3, 4))
+
+    $prevForceColor = $env:FORCE_COLOR
+    $prevNoColor = $env:NO_COLOR
+    $script:CapturedHostLines = New-Object System.Collections.Generic.List[string]
+    function Write-Host {
+        param([Parameter(Position=0)][object]$Object = '', [switch]$NoNewline)
+        $script:CapturedHostLines.Add([string]$Object)
+    }
+    try {
+        Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
+        $env:FORCE_COLOR = '1'
+        Initialize-Colors
+
+        $script:CapturedHostLines.Clear()
+        Show-InstallRow 1 ([pscustomobject]@{ Channel = 'Chrome Stable'; Version = '159.0'; HasSecur32Dll = $true; HasVersionDll = $false; State = 'not patched' })
+        Show-InstallRow 2 ([pscustomobject]@{ Channel = 'Edge Stable'; Version = '158.0'; HasSecur32Dll = $false; HasVersionDll = $false; State = 'not patched' })
+        $row1 = $script:CapturedHostLines[0]
+        $row2 = $script:CapturedHostLines[1]
+        Assert-True ($row1.Contains([char]27 + '[92') -and $row1.Contains('Installed')) 'Installed table row must render green'
+        Assert-True ($row2.Contains([char]27 + '[93') -and $row2.Contains('Not installed')) 'Not installed table row must render yellow'
+
+        $script:CapturedHostLines.Clear()
+        $rcEdgeNotInst = Invoke-Check ([pscustomobject]@{ Channel = 'Edge Stable'; Path = $chkEdgeDll; AppDir = $chkDir })
+        $edgeText = $script:CapturedHostLines -join "`n"
+        Assert-True ($rcEdgeNotInst -eq 1) 'Invoke-Check must return 1 when proxy DLL is absent'
+        Assert-True ($edgeText.Contains('NOT INSTALLED') -and $edgeText.Contains([char]27 + '[93mNOT INSTALLED (Supported - ready to install)')) 'Uninstalled Verdict must render yellow NOT INSTALLED'
+        Assert-True ($edgeText.Contains('N/A (Chrome/Chromium only)')) 'Edge check must report uBlock Origin MV2 as N/A'
+        Assert-True (-not $edgeText.Contains('INSTALLED & ACTIVE')) 'Uninstalled Edge must not report INSTALLED & ACTIVE'
+        Assert-True (-not ($script:CapturedHostLines | Where-Object { $_.Contains('Autoscan Cache') -and $_.Contains([char]27 + '[92') })) 'Autoscan Cache must not render green when proxy DLL is absent'
+
+        [IO.File]::WriteAllBytes((Join-Path $chkDir 'secur32.dll'), (Get-Content -LiteralPath $pePath -Encoding Byte))
+        $script:CapturedHostLines.Clear()
+        $rcEdgeInst = Invoke-Check ([pscustomobject]@{ Channel = 'Edge Stable'; Path = $chkEdgeDll; AppDir = $chkDir })
+        $edgeInstText = $script:CapturedHostLines -join "`n"
+        Assert-True ($rcEdgeInst -eq 0) 'Invoke-Check must return 0 when secur32.dll is present'
+        Assert-True ($edgeInstText.Contains([char]27 + '[92mINSTALLED & ACTIVE')) 'Installed Verdict must render green INSTALLED & ACTIVE'
+
+        $script:CapturedHostLines.Clear()
+        $rcBad = Invoke-Check ([pscustomobject]@{ Channel = 'Edge Stable'; Path = $chkBadDll; AppDir = $chkDir })
+        $badText = $script:CapturedHostLines -join "`n"
+        Assert-True ($rcBad -eq 0 -and $badText.Contains('INSTALLED (PE Warning:')) 'Installed on invalid PE must warn safely without throwing'
+
+        Remove-Item -LiteralPath (Join-Path $chkDir 'secur32.dll') -Force
+        $script:CapturedHostLines.Clear()
+        $rcBadNotInst = Invoke-Check ([pscustomobject]@{ Channel = 'Edge Stable'; Path = $chkBadDll; AppDir = $chkDir })
+        $badNotInstText = $script:CapturedHostLines -join "`n"
+        Assert-True ($rcBadNotInst -eq 1 -and $badNotInstText.Contains('UNSUPPORTED / UNVERIFIED (')) 'Unsupported PE must print UNSUPPORTED / UNVERIFIED without $compat StrictMode error'
+    } finally {
+        Remove-Item Function:\Write-Host -ErrorAction SilentlyContinue
+        if ($null -ne $prevForceColor) { $env:FORCE_COLOR = $prevForceColor } else { Remove-Item Env:FORCE_COLOR -ErrorAction SilentlyContinue }
+        if ($null -ne $prevNoColor) { $env:NO_COLOR = $prevNoColor } else { Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue }
+        Initialize-Colors
+    }
+
     Write-Host "PowerShell tests passed: $passed assertions"
 } finally {
     if (-not [IO.Path]::GetFullPath($temp).StartsWith([IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase)) { throw 'test directory outside TEMP' }
