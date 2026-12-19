@@ -133,20 +133,20 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$AppVersion      = '1.17.0'
+$AppVersion      = '1.17.1'
 $SignaturesFile  = 'signatures.json'
 $SignaturesUrl   = 'https://raw.githubusercontent.com/Huytdn123/chrome-mv2-patch/main/signatures.json'
-# Pinned secur32.dll release v1.17.0 on Huytdn123/chrome-mv2-patch (per-arch ZIP)
-$DllReleaseZipUrl = 'https://github.com/Huytdn123/chrome-mv2-patch/releases/download/v1.17.0/mv2-patch-1.17.0-win-{0}.zip'
+# Pinned secur32.dll release v1.17.1 on Huytdn123/chrome-mv2-patch (per-arch ZIP)
+$DllReleaseZipUrl = 'https://github.com/Huytdn123/chrome-mv2-patch/releases/download/v1.17.1/mv2-patch-1.17.1-win-{0}.zip'
 $ExpectedZipSha256 = @{
-    'x64'   = 'D60FDD7202F75C2430994566A791CFB05FE3D9AA2D42B2A0A28F89838DC16B4C'
-    'x86'   = 'E1207053AB3427B2624994C2F484FFDCC6F77189E10B09A1C0E7BBD2C9F89BC7'
-    'arm64' = '3CACB207DA63793F7DF861EE089C1EB23C6D0CAEDE7F38785FD45CD1D1653DD0'
+    'x64'   = '4846045356B524ACF698AB6B2E1B4E5F15C2CF6A74DDA43FDD8D9C3D303D22FA'
+    'x86'   = 'C15A09CE7173B0183EF9779893C7CD42E0FFFE020859AB7EFC634CDC9D161AC7'
+    'arm64' = '1797F7A1122E6829F7683125250B6215D1572DD00B02A91245CB1385614391EB'
 }
 $ExpectedDllSha256 = @{
-    'x64'   = '8CBA7E441AC47F58372AAEB17F440386F2FB263C01C439FD8DEC10B52A35931E'
-    'x86'   = 'ECCD24CD8CBBA878F9D35E750B97C4D40D3DD3C4DE0417F38137BB5DA355FC55'
-    'arm64' = '7BB9CDE10C79E8FF6DDEB6B00D897C40B894B6BD6F0CC5B2A042E5C08BF3761D'
+    'x64'   = '810DFFB139F4197BAF299BD9E876C79731B22696073527567460C60C11B5C7A8'
+    'x86'   = 'BC0730D9806C23CDED4C79F650B9D5E56BE0A5250188615C17297F7127F8C886'
+    'arm64' = '47DEE1DC443C9ECD64CBC596FF0287A827BB8EA7F4F560B4B83CB9B0E844F77C'
 }
 # Off-store uBlock Origin (MV2) force-install and legacy IDs to clean.
 $UboId              = 'fkgkibajhfbepljeaefdnfnegdcjomkh'

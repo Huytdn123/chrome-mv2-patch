@@ -2,8 +2,7 @@
 # mv2-patch-<ver>-win-<arch>.zip to v<ver>. The newest dated CHANGELOG.md
 # heading supplies <ver> and CMake stamps it into the DLL ProductVersion.
 # Each ZIP contains only install.bat and secur32.dll at its root.
-# Release notes include the matching CHANGELOG.md entry and earlier entries
-# in the same major version.
+# Release notes include only the matching CHANGELOG.md entry.
 # (GitHub also auto-attaches "Source code" links to every release - the whole
 # repo, minus gitignored build/ and out/ - which cannot be scoped or
 # disabled.)
@@ -79,9 +78,7 @@ jobs:
         run: |
           $ver = $env:RELEASE_TAG -replace '^v', ''
           $changelog = Get-Content -LiteralPath 'CHANGELOG.md' -Raw
-          $major = [regex]::Escape($ver.Split('.')[0])
           $pattern = '(?ms)^## \[' + [regex]::Escape($ver) + '\][^\r\n]*\r?\n(?<notes>.*?)(?=^## |\z)'
-          $pattern += '(?:^## \[' + $major + '\.\d+\.\d+\][^\r\n]*\r?\n.*?(?=^## |\z))*'
           $entry = [regex]::Match($changelog, $pattern)
           if (-not $entry.Success) { throw "no changelog entry for $ver" }
           $notes = $entry.Groups['notes'].Value.Trim()
