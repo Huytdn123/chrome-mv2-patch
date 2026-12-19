@@ -1,0 +1,49 @@
+name: Test Unix (Linux & macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - chrome-mv2.sh
+      - signatures.json
+      - scripts/**
+      - .github/workflows/unix-test.yml
+  pull_request:
+    paths:
+      - chrome-mv2.sh
+      - signatures.json
+      - scripts/**
+      - .github/workflows/unix-test.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check bash syntax
+        run: bash -n chrome-mv2.sh
+
+      - name: Audit signatures.json
+        run: python3 scripts/audit_signatures.py signatures.json
+
+      - name: Run derivation unit checks
+        run: python3 scripts/test_derive.py
+
+      - name: Run Linux ELF tests
+        run: python3 scripts/test_linux.py
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check bash syntax
+        run: bash -n chrome-mv2.sh
+
+      - name: Run macOS Mach-O tests
+        run: python3 scripts/test_macos.py
