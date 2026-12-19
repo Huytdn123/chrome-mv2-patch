@@ -33,8 +33,7 @@ Windows requires `version.dll` 1.16.0 or later; updating JSON alone is insuffici
 
 The test suite is Python too and lives flat in this folder (no subfolder):
 `run_tests.py` (entry point) drives `test_linux.py` (ELF), `test_macos.py`
-(Mach-O), `test_windows.py` (PE, Windows-only), `test_memory.py` (the production C++
-memory engine, with MSVC/Detours), and `test_derive.py`
+(Mach-O), `test_windows.py` (PE, Windows-only), and `test_derive.py`
 (arm64 finder unit checks); `make_macho_fixture.py` builds a synthetic universal
 Mach-O and `_testutil.py` holds the shared fixture builders/helpers. Run all of
 it with `python scripts/run_tests.py`.
@@ -42,8 +41,8 @@ it with `python scripts/run_tests.py`.
 Checks run concurrently in two waves: table/engine checks first, then the Bash
 ELF/Mach-O tests. Use `--fast` to skip the slower Bash wave. On Windows, put Git
 Bash on PATH before the WSL launcher because the fixtures use `/c/...` paths.
-`test_memory.py` skips when MSVC or the Detours sources are unavailable; run
-`mv2-mem-patch-win/build.bat` first.
+Native C++ tests for the `secur32.dll` Autoscan engine live in
+`mv2-mem-patch-win/` and run via CTest after `mv2-mem-patch-win/build.bat`.
 
 
 ## Verify the shipping table still fits a build

@@ -87,7 +87,6 @@ def main():
         ("audit signatures.json",
          py + [str(HERE / "audit_signatures.py"), str(REPO / "signatures.json")]),
         ("Windows PE (chrome-mv2.ps1)", py + [str(HERE / "test_windows.py")]),
-        ("Windows memory engine", py + [str(HERE / "test_memory.py")]),
     ]
 
     # Syntax check for the shell patcher. Use the resolved bash (T.BASH): a bare
