@@ -2217,7 +2217,15 @@ function Get-BrowserExePath {
     param([string]$TargetPath)
     try {
         $verDir = Split-Path -Parent ([IO.Path]::GetFullPath($TargetPath))
-        foreach ($dir in @($verDir, (Split-Path -Parent $verDir))) {
+        $parentDir = Split-Path -Parent $verDir
+        # Edge ships msedge.exe in BOTH Application\ and Application\<version>\;
+        # prefer the Application root when the DLL sits inside a version folder.
+        $dirs = if (Test-LooksLikeVersion (Split-Path -Leaf $verDir)) {
+            @($parentDir, $verDir)
+        } else {
+            @($verDir, $parentDir)
+        }
+        foreach ($dir in $dirs) {
             if (-not $dir) { continue }
             foreach ($exeName in @('chrome.exe', 'msedge.exe')) {
                 $exe = Join-Path $dir $exeName

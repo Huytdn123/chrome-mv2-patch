@@ -398,8 +398,18 @@ try {
     [void](New-Item -ItemType Directory -Path $chkVerDir -Force)
     $chkEdgeDll = Join-Path $chkVerDir 'msedge.dll'
     $chkEdgeExe = Join-Path $chkDir 'msedge.exe'
+    $chkEdgeVerExe = Join-Path $chkVerDir 'msedge.exe'
     Copy-Item -LiteralPath $pePath -Destination $chkEdgeDll -Force
     [IO.File]::WriteAllBytes($chkEdgeExe, [byte[]]@(0x4D, 0x5A))
+    [IO.File]::WriteAllBytes($chkEdgeVerExe, [byte[]]@(0x4D, 0x5A))
+    Assert-True ((Get-BrowserExePath $chkEdgeDll) -eq $chkEdgeExe) 'Edge layout with both root and versioned msedge.exe must prefer Application root'
+    $chkExtDir = Join-Path $temp 'CheckExtractedEdge\159.0.1.2'
+    [void](New-Item -ItemType Directory -Path $chkExtDir -Force)
+    $chkExtDll = Join-Path $chkExtDir 'msedge.dll'
+    $chkExtExe = Join-Path $chkExtDir 'msedge.exe'
+    Copy-Item -LiteralPath $pePath -Destination $chkExtDll -Force
+    [IO.File]::WriteAllBytes($chkExtExe, [byte[]]@(0x4D, 0x5A))
+    Assert-True ((Get-BrowserExePath $chkExtDll) -eq $chkExtExe) 'Extracted Edge without root msedge.exe must fall back to versioned msedge.exe'
     $chkBadDll = Join-Path $chkVerDir 'bad.dll'
     [IO.File]::WriteAllBytes($chkBadDll, [byte[]]@(1, 2, 3, 4))
 
