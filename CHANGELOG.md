@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.17.1] - 2026-12-19
+
+- Fix Canary 161 dead-register proof for Boolean property stores (`solver.hpp`).
+- Fix Edge `Get-BrowserExePath` to prefer `Application\msedge.exe` over versioned `msedge.exe`.
+- Switch `win-build.yml` release trigger branch from `master` to `main`.
+
 ## [1.17.0] - 2026-11-25
 
 - Switch Windows proxy to `secur32.dll` with dynamic Autoscan (Chrome, Chromium, Edge 151–160+).
