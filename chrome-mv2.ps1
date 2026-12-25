@@ -2521,6 +2521,58 @@ function Get-PatchStateQuick {
     } catch { return '' }
 }
 
+function Get-ProxyDllVersion {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    try {
+        $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+        if ($vi -and $vi.ProductVersion) { return $vi.ProductVersion.Trim() }
+    } catch { }
+    return ''
+}
+
+function Test-VersionOutdated {
+    param([string]$InstalledVer, [string]$TargetVer)
+    if ([string]::IsNullOrWhiteSpace($InstalledVer) -or [string]::IsNullOrWhiteSpace($TargetVer)) { return $false }
+    $vInst = $null; $vTgt = $null
+    if ([version]::TryParse(($InstalledVer -replace '^v', ''), [ref]$vInst) -and
+        [version]::TryParse(($TargetVer -replace '^v', ''), [ref]$vTgt)) {
+        return ($vInst -lt $vTgt)
+    }
+    return $false
+}
+
+function Get-InstallUpdateReason {
+    param($Inst)
+    if (-not $Inst) { return '' }
+    $hasSec = [bool]$Inst.HasSecur32Dll
+    $hasVer = [bool]$Inst.HasVersionDll
+    $secVer = if ($Inst.PSObject.Properties['Secur32Version']) { [string]$Inst.Secur32Version } else { '' }
+    if ($hasSec -and $hasVer) { return 'legacy version.dll present' }
+    if (-not $hasSec -and $hasVer) { return 'legacy v1.16 version.dll -> secur32.dll' }
+    if ($hasSec -and (Test-VersionOutdated -InstalledVer $secVer -TargetVer $AppVersion)) {
+        return "secur32.dll $secVer -> $AppVersion"
+    }
+    return ''
+}
+
+function Get-UboTableBadge {
+    param($Inst)
+    $ubo = $null
+    if ($Inst.PSObject.Properties['UboStatus']) { $ubo = $Inst.UboStatus }
+    if (-not $ubo) {
+        $family = Get-BrowserFamily $Inst
+        if ($family -eq 'Edge') { return "$($C.Dim)N/A$($C.Reset)" }
+        return ''
+    }
+    if (-not $ubo.Supported) { return "$($C.Dim)N/A$($C.Reset)" }
+    if ($ubo.HasLegacySketchy -and $ubo.HasCurrent) { return "$($C.Yel)Duplicate (2)$($C.Reset)" }
+    if ($ubo.HasLegacySketchy) { return "$($C.Yel)Legacy (1)$($C.Reset)" }
+    if ($ubo.HasCurrent -and $Inst.HasSecur32Dll) { return "$($C.Grn)OK (1)$($C.Reset)" }
+    if ($ubo.HasCurrent) { return "$($C.Yel)Waiting patch$($C.Reset)" }
+    return "$($C.Red)Not installed$($C.Reset)"
+}
+
 function Get-InstallDetails {
     param([string]$TargetPath, [string]$Channel)
 
@@ -2534,24 +2586,31 @@ function Get-InstallDetails {
 
     if (-not $Channel) { $Channel = Get-ChannelFromPath $TargetPath }
 
-    # version.dll + signatures.json live next to chrome.exe (the Application dir),
+    # secur32.dll (or legacy version.dll) lives next to chrome.exe (the Application dir),
     # one level up from the versioned chrome.dll. Empty for a bare/offline dll.
     $exePath = Get-BrowserExePath $TargetPath
     $appDir  = if ($exePath) { Split-Path -Parent $exePath } else { '' }
+    $secPath = if ($appDir) { Join-Path $appDir 'secur32.dll' } else { '' }
+    $hasSec  = [bool]($secPath -and (Test-Path -LiteralPath $secPath -PathType Leaf))
+    $secVer  = if ($hasSec) { Get-ProxyDllVersion -Path $secPath } else { '' }
 
-    return [pscustomobject]@{
-        Channel      = $Channel
-        Path         = $TargetPath
-        ExePath      = $exePath
-        AppDir       = $appDir
-        Version      = $version
-        Running      = $running
-        Holders      = $holders.Count
-        HasBackup    = (Test-Path -LiteralPath (Get-BackupPath $TargetPath) -PathType Leaf)
-        State        = (Get-PatchStateQuick $TargetPath)
-        HasSecur32Dll = [bool]($appDir -and (Test-Path -LiteralPath (Join-Path $appDir 'secur32.dll') -PathType Leaf))
-        HasVersionDll = [bool]($appDir -and (Test-Path -LiteralPath (Join-Path $appDir 'version.dll') -PathType Leaf))
+    $details = [pscustomobject]@{
+        Channel        = $Channel
+        Path           = $TargetPath
+        ExePath        = $exePath
+        AppDir         = $appDir
+        Version        = $version
+        Running        = $running
+        Holders        = $holders.Count
+        HasBackup      = (Test-Path -LiteralPath (Get-BackupPath $TargetPath) -PathType Leaf)
+        State          = (Get-PatchStateQuick $TargetPath)
+        HasSecur32Dll  = $hasSec
+        Secur32Version = $secVer
+        HasVersionDll  = [bool]($appDir -and (Test-Path -LiteralPath (Join-Path $appDir 'version.dll') -PathType Leaf))
+        UboStatus      = $null
     }
+    try { $details.UboStatus = Get-UboStatus -Target $details } catch { }
+    return $details
 }
 
 # Every installed channel across the machine-wide and per-user install roots,
@@ -2605,25 +2664,40 @@ function Get-TargetLabel {
     return $name
 }
 
-# One numbered row of the browser table:
-#   "  1  Chrome Stable    152.0.7977.65       Installed".
-# version.dll presence is the current install state; the chrome.dll probe only
-# detects legacy byte-patches underneath it.
+# One numbered row of the compact browser status table:
+#   "  1  Chrome Stable    159.0.8154.13       Installed (1.17.2)        OK (1)"
 function Show-InstallRow {
     param([int]$Index, $Inst)
-    $status = if ($Inst.HasSecur32Dll -and $Inst.HasVersionDll) { "$($C.Yel)Installed (legacy version.dll present)$($C.Reset)" }
-              elseif ($Inst.HasSecur32Dll) { "$($C.Grn)Installed$($C.Reset)" }
-              elseif ($Inst.HasVersionDll) { "$($C.Yel)Installed (v1.16 version.dll)$($C.Reset)" }
-              elseif ($Inst.State -eq 'patched') { "$($C.Yel)Patched (old)$($C.Reset)" }
-              elseif ($Inst.State -eq 'not patched') { "$($C.Yel)Not installed$($C.Reset)" }
-              else { '' }
-    Write-Host ("  {0,-2} {1,-17}{2,-20}{3}" -f $Index, (Get-BrowserDisplayName $Inst.Channel), [string]$Inst.Version, $status)
+    $secVer = if ($Inst.PSObject.Properties['Secur32Version']) { [string]$Inst.Secur32Version } else { '' }
+    $plainStatus = ''
+    $status = if ($Inst.HasSecur32Dll -and $Inst.HasVersionDll) {
+                  $plainStatus = 'Installed (legacy version.dll)'
+                  "$($C.Yel)$plainStatus$($C.Reset)"
+              } elseif ($Inst.HasSecur32Dll -and (Test-VersionOutdated -InstalledVer $secVer -TargetVer $AppVersion)) {
+                  $plainStatus = "Update $secVer -> $AppVersion"
+                  "$($C.Yel)$plainStatus$($C.Reset)"
+              } elseif ($Inst.HasSecur32Dll) {
+                  $plainStatus = if ($secVer) { "Installed ($secVer)" } else { 'Installed' }
+                  "$($C.Grn)$plainStatus$($C.Reset)"
+              } elseif ($Inst.HasVersionDll) {
+                  $plainStatus = 'Installed (v1.16 version.dll)'
+                  "$($C.Yel)$plainStatus$($C.Reset)"
+              } elseif ($Inst.State -eq 'patched') {
+                  $plainStatus = 'Patched (old)'
+                  "$($C.Yel)$plainStatus$($C.Reset)"
+              } elseif ($Inst.State -eq 'not patched') {
+                  $plainStatus = 'Not installed'
+                  "$($C.Red)$plainStatus$($C.Reset)"
+              } else { '' }
+    $pad = if ($plainStatus.Length -lt 26) { ' ' * (26 - $plainStatus.Length) } else { '  ' }
+    $uboBadge = Get-UboTableBadge $Inst
+    Write-Host ("  {0,-2} {1,-17}{2,-20}{3}{4}{5}" -f $Index, (Get-BrowserDisplayName $Inst.Channel), [string]$Inst.Version, $status, $pad, $uboBadge)
 }
 
 function Show-InstallTable {
     param([array]$Installs)
     Write-Host ''
-    Write-Host "$($C.Bold)  #  Browser          Version             Status$($C.Reset)"
+    Write-Host "$($C.Bold)  #  Browser          Version             Patch                     uBlock MV2$($C.Reset)"
     for ($i = 0; $i -lt $Installs.Count; $i++) { Show-InstallRow ($i + 1) $Installs[$i] }
 }
 
@@ -2682,6 +2756,16 @@ function Select-Install {
 
     # A command given on the command line wins; only a bare run asks what to do.
     if ($script:CommandExplicit) { return $sel }
+
+    # Suggest pressing 1 only when the selected installed browser actually has an update or legacy cleanup pending.
+    $updateReason = Get-InstallUpdateReason $sel
+    if (-not $updateReason -and $sel.PSObject.Properties['UboStatus'] -and $sel.UboStatus -and $sel.UboStatus.HasLegacySketchy) {
+        $updateReason = 'legacy uBlock Sketchy MV3 fork detected'
+    }
+    if ($updateReason) {
+        Write-Host ''
+        Write-Host "  $($C.Yel)[!] Update needed: $updateReason - choose 1 to update.$($C.Reset)"
+    }
 
     Write-Host ''
     Write-Host "$($C.Bold)What would you like to do?$($C.Reset)"
@@ -4252,9 +4336,16 @@ function Invoke-Check {
         if (Test-Path -LiteralPath $sec -PathType Leaf) {
             $installed = $true
             $a = Get-PeArch $sec
-            Write-Host ("  {0,-24} : {1}INSTALLED ({2}){3}" -f "Proxy secur32.dll", $C.Grn, $(if ($a) { $a } else { 'unknown arch' }), $C.Reset)
+            $sv = Get-ProxyDllVersion -Path $sec
+            $archText = if ($a) { $a } else { 'unknown arch' }
+            if ($sv -and (Test-VersionOutdated -InstalledVer $sv -TargetVer $AppVersion)) {
+                Write-Host ("  {0,-24} : {1}INSTALLED ({2}, v{3} -> v{4} available, choose 1){5}" -f "Proxy secur32.dll", $C.Yel, $archText, $sv, $AppVersion, $C.Reset)
+            } else {
+                $verText = if ($sv) { "$archText, v$sv" } else { $archText }
+                Write-Host ("  {0,-24} : {1}INSTALLED ({2}){3}" -f "Proxy secur32.dll", $C.Grn, $verText, $C.Reset)
+            }
         } else {
-            Write-Host ("  {0,-24} : {1}NOT INSTALLED{2}" -f "Proxy secur32.dll", $C.Yel, $C.Reset)
+            Write-Host ("  {0,-24} : {1}NOT INSTALLED{2}" -f "Proxy secur32.dll", $C.Red, $C.Reset)
         }
         if (Test-Path -LiteralPath $ver -PathType Leaf) {
             Write-Host ("  {0,-24} : {1}Legacy version.dll present (run install to upgrade){2}" -f "Legacy Proxy", $C.Yel, $C.Reset)

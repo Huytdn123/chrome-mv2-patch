@@ -431,7 +431,20 @@ try {
         $row1 = $script:CapturedHostLines[0]
         $row2 = $script:CapturedHostLines[1]
         Assert-True ($row1.Contains([char]27 + '[92') -and $row1.Contains('Installed')) 'Installed table row must render green'
-        Assert-True ($row2.Contains([char]27 + '[93') -and $row2.Contains('Not installed')) 'Not installed table row must render yellow'
+        Assert-True ($row2.Contains([char]27 + '[91') -and $row2.Contains('Not installed')) 'Not installed table row must render red'
+
+        $script:CapturedHostLines.Clear()
+        $outdatedInst = [pscustomobject]@{ Channel = 'Chrome Stable'; Version = '159.0'; HasSecur32Dll = $true; Secur32Version = '1.17.1'; HasVersionDll = $false; State = 'not patched'; UboStatus = [pscustomobject]@{ Supported = $true; HasCurrent = $true; HasLegacySketchy = $true } }
+        $currentInst  = [pscustomobject]@{ Channel = 'Chrome Stable'; Version = '159.0'; HasSecur32Dll = $true; Secur32Version = $AppVersion; HasVersionDll = $false; State = 'not patched'; UboStatus = [pscustomobject]@{ Supported = $true; HasCurrent = $true; HasLegacySketchy = $false } }
+        Show-InstallRow 1 $outdatedInst
+        Show-InstallRow 2 $currentInst
+        $rowOut = $script:CapturedHostLines[0]
+        $rowCur = $script:CapturedHostLines[1]
+        Assert-True ($rowOut.Contains([char]27 + '[93') -and $rowOut.Contains("Update 1.17.1 -> $AppVersion") -and $rowOut.Contains('Duplicate (2)')) 'Outdated secur32.dll and duplicate uBlock must render yellow'
+        Assert-True ($rowCur.Contains([char]27 + '[92') -and $rowCur.Contains("Installed ($AppVersion)") -and $rowCur.Contains('OK (1)')) 'Up-to-date secur32.dll and single uBlock must render green'
+        Assert-True ((Get-InstallUpdateReason $outdatedInst) -like '*1.17.1*') 'Outdated install must return update reason'
+        Assert-True ((Get-InstallUpdateReason $currentInst) -eq '') 'Up-to-date install must return empty update reason (no prompt)'
+        Assert-True ((Get-InstallUpdateReason ([pscustomobject]@{ HasSecur32Dll = $false; HasVersionDll = $false; Secur32Version = '' })) -eq '') 'Uninstalled browser must not trigger update suggestion'
 
         $script:CapturedHostLines.Clear()
         $rcEdgeNotInst = Invoke-Check ([pscustomobject]@{ Channel = 'Edge Stable'; Path = $chkEdgeDll; AppDir = $chkDir })

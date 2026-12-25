@@ -55,6 +55,8 @@ jobs:
           if ($ver -ne $changelogVersion) { throw "DLL version $ver differs from CHANGELOG.md version $changelogVersion" }
           $outDir = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $checksums = [ordered]@{}
+          $checksumLines = @()
           foreach ($arch in 'arm64', 'x64', 'x86') {
             $archDir = Join-Path $buildRoot $arch
             foreach ($file in 'install.bat', 'secur32.dll') {
@@ -65,10 +67,18 @@ jobs:
             $archVer = (Get-Item -LiteralPath (Join-Path $archDir 'secur32.dll')).VersionInfo.ProductVersion
             if ($archVer -ne $ver) { throw "version mismatch for $arch ($archVer; expected $ver)" }
             $zip = "mv2-patch-$ver-win-$arch.zip"
+            $zipPath = Join-Path $outDir $zip
             Write-Host "packaging $zip"
-            tar -a -cf (Join-Path $outDir $zip) -C $archDir install.bat secur32.dll
+            tar -a -cf $zipPath -C $archDir install.bat secur32.dll
             if ($LASTEXITCODE) { throw "release packaging failed for $arch" }
+            $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash
+            $dllHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $archDir 'secur32.dll')).Hash
+            $checksums[$arch] = [ordered]@{ zip = $zip; zip_sha256 = $zipHash; dll_sha256 = $dllHash }
+            $checksumLines += "$zipHash  $zip"
+            $checksumLines += "$dllHash  $arch/secur32.dll"
           }
+          @{ version = $ver; arches = $checksums } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outDir 'checksums.json') -Encoding utf8
+          ($checksumLines | Sort-Object) | Set-Content -LiteralPath (Join-Path $outDir 'checksums.txt') -Encoding ascii
           "version=v$ver" >> $env:GITHUB_OUTPUT
 
       - name: Read release notes from CHANGELOG.md
@@ -92,5 +102,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           prerelease: ${{ github.ref_name != 'main' }}
           body_path: release-notes.md
-          files: release-assets/*.zip
+          files: release-assets/*
           fail_on_unmatched_files: true
