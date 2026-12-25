@@ -25,7 +25,7 @@ powershell "irm github.com/Huytdn123/chrome-mv2-patch/raw/main/chrome-mv2.ps1|ie
 ## Linux, macOS
 <details>
   <summary>Xem thêm</summary>
-    Chrome 152–159 x64, ARM, macOS ARM:
+    Linux x64: Chrome 152–159, 161 (Beta). Linux ARM & macOS ARM: Chrome 152–159 *(macOS 160/161 chưa xác nhận)*:
 
     curl -fsSL https://raw.githubusercontent.com/Huytdn123/chrome-mv2-patch/main/chrome-mv2.sh | sudo bash
 </details>

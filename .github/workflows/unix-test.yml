@@ -20,8 +20,9 @@ permissions:
   contents: read
 
 jobs:
-  linux:
+  unix:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -36,14 +37,6 @@ jobs:
 
       - name: Run Linux ELF tests
         run: python3 scripts/test_linux.py
-
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check bash syntax
-        run: bash -n chrome-mv2.sh
 
       - name: Run macOS Mach-O tests
         run: python3 scripts/test_macos.py

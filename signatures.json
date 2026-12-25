@@ -1990,6 +1990,78 @@
         }
       ],
       "_comment": "Chrome 159.0.8148.0. Source and disassembly reviewed; requires the 1.16.0 patcher."
+    },
+    {
+      "name": "161-linux",
+      "container": "elf",
+      "sites": [
+        {
+          "name": "OnExtensionSystemReady startup loop",
+          "kind": "near-nop",
+          "jgRVA": "0x07D306E1",
+          "jgOff": 4,
+          "expectedMatches": 1,
+          "sig": "837A50020F8E09050000498B4D084885C9"
+        },
+        {
+          "name": "MustRemainDisabled",
+          "kind": "short-nop",
+          "jgRVA": "0x064826BE",
+          "jgOff": 5,
+          "expectedMatches": 1,
+          "sig": "41837E50027E174531F6807DE700"
+        },
+        {
+          "name": "ShouldBlockExtensionEnable / IsExtensionAffected",
+          "kind": "short-nop",
+          "jgRVA": "0x0B322CE4",
+          "jgOff": 4,
+          "expectedMatches": 1,
+          "sig": "837E50027E0331C0C3554889E5"
+        },
+        {
+          "name": "MaybeReEnableExtension",
+          "kind": "short-nop",
+          "jgRVA": "0x0B322E33",
+          "jgOff": 11,
+          "expectedMatches": 1,
+          "sig": "5B415E415F5DC3837B50027E3E4D8B7618"
+        },
+        {
+          "name": "manifest_v2_util::IsExtensionAffected",
+          "kind": "short",
+          "jgRVA": "0x0B323029",
+          "jgOff": 3,
+          "expectedMatches": 1,
+          "sig": "83FF027F1D83FE087718B90A010000"
+        },
+        {
+          "name": "UserMayInstall",
+          "kind": "near-nop",
+          "jgRVA": "0x0BA8D503",
+          "jgOff": 4,
+          "expectedMatches": 1,
+          "sig": "837B50020F8E8F0400004C8D65C04C89FF"
+        },
+        {
+          "name": "webRequestBlocking permission feature rule 1 (max_manifest_version 2->3; grants MV3)",
+          "kind": "featurebyte",
+          "optional": true,
+          "feature": "webRequestBlocking",
+          "structRVA": "0x13298918",
+          "patchOff": 192,
+          "stock": 2,
+          "patched": 3,
+          "verify": {
+            "96": 2,
+            "180": 0,
+            "188": 0,
+            "196": 1
+          },
+          "expectedMatches": 1
+        }
+      ],
+      "_comment": "Chrome 161.0.8219.4 (Linux Beta). Derived from official Google debug symbols."
     }
   ],
   "_comment_v2": "Chrome 159 needs new instruction kinds. Updated patchers read both arrays; legacy patchers ignore milestones_v2. Windows requires version.dll 1.16.0 or later."
