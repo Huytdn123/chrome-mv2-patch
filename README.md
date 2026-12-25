@@ -1,4 +1,4 @@
-# Chrome MV2 Extension Patcher (v1.17.1)
+# Chrome MV2 Extension Patcher (v1.17.2)
 
 > **Tác giả gốc:** [Sketchystan1/chrome-mv2-patch](https://github.com/Sketchystan1/chrome-mv2-patch) (Phát hành theo [MIT License](LICENSE) - Copyright (c) 2026 Sketchy)  
 > **Bản dựng độc lập:** [Huytdn123/chrome-mv2-patch](https://github.com/Huytdn123/chrome-mv2-patch)
@@ -16,7 +16,7 @@ powershell "irm github.com/Huytdn123/chrome-mv2-patch/raw/main/chrome-mv2.ps1|ie
 
 <details> 
     <summary>Cài đặt thủ công</summary>
-    Tải file <code>mv2-patch-1.17.1-win-&lt;arch&gt;.zip</code> từ Releases, copy file <code>secur32.dll</code> đặt cạnh <code>chrome.exe</code> hoặc <code>msedge.exe</code> (xóa <code>version.dll</code> cũ nếu có).  
+    Tải file <code>mv2-patch-1.17.2-win-&lt;arch&gt;.zip</code> từ Releases, copy file <code>secur32.dll</code> đặt cạnh <code>chrome.exe</code> hoặc <code>msedge.exe</code> (xóa <code>version.dll</code> cũ nếu có).  
     Cài uBlock Origin MV2 qua Registry (chạy Terminal quyền Admin):
 
     reg.exe add "HKLM\Software\Google\Chrome\Extensions\fkgkibajhfbepljeaefdnfnegdcjomkh" /v update_url /t REG_SZ /d "https://github.com/gorhill/uBlock/raw/refs/heads/master/dist/chromium/update.xml" /f /reg:32
