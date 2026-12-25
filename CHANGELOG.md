@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.17.2] - 2026-12-25
+
+- Allow unrelated antivirus inline hooks in loaded `.text` (`autoscan_apply.cpp`).
+
 ## [1.17.1] - 2026-12-19
 
 - Fix Canary 161 dead-register proof for Boolean property stores (`solver.hpp`).
